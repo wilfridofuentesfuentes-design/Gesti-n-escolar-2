@@ -294,6 +294,7 @@ details.grp2{margin:2px 0 6px 6px;border-left:3px solid color-mix(in srgb,var(--
 details.grp2>summary b{font-size:14.5px;color:var(--ac)}
 @media print{#pr .gh1{grid-column:1/-1;font:800 18px Figtree,system-ui,sans-serif;color:#000;border-bottom:2px solid #000;margin-top:14px;padding-bottom:2px;break-after:avoid}#pr .gh2{grid-column:1/-1;font:700 14px Figtree,system-ui,sans-serif;color:#000;margin-top:4px;break-after:avoid}}
 #reader{width:100%;max-width:380px}
+.btn.d2{background:#dc2626}
 .sh td{position:relative}
 .cm{position:absolute;top:0;right:0;width:16px;height:16px;padding:0;border:0;background:transparent;color:var(--mu);opacity:.4;cursor:pointer;line-height:0}
 .cm svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2}
@@ -318,7 +319,7 @@ const $=s=>document.querySelector(s),dlg=$('#dlg'),app=$('#app');
 function setMode(m){document.documentElement.dataset.theme=m;try{localStorage.setItem('modo2',m)}catch(e){}}
 function toggleMode(){setMode(document.documentElement.dataset.theme=='dark'?'light':'dark');nav()}
 try{setMode(localStorage.getItem('modo2')||'light')}catch(e){document.documentElement.dataset.theme='light'}
-let tt;function toast(m){const t=$('#toast');t.textContent='⚠ '+m;t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>{t.style.display='none'},6000)}
+let tt;function toast(m,ok){const t=$('#toast');t.textContent=(ok?'✓ ':'⚠ ')+m;t.style.background=ok?'#15803d':'';t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>{t.style.display='none'},ok?3500:6000)}
 function ask(m,fn){$('#cfmt').textContent=m;const d=$('#cfm');$('#cfmy').onclick=()=>{d.close();fn()};$('#cfmn').onclick=()=>d.close();d.showModal()}
 const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad=n=>String(n).padStart(2,'0');
@@ -332,17 +333,36 @@ const w=async p=>{try{await p}catch(e){toast('No se pudo guardar: '+(e&&(e.code|
 function noAccess(){return `<div class="card"><b>Acceso solo para docentes</b><p class="mu">Inicia sesión en Claude con tu cuenta y pide al administrador de la institución que te comparta esta página como Contributor.</p></div>`}
 
 const LS='escolar_datos_v1';
-let Lstore={};try{Lstore=JSON.parse(localStorage.getItem(LS))||{}}catch(e){}
+let Lstore={},Ldb=null;
 const Lsubs=[],Lnotify=()=>Lsubs.forEach(f=>f()),clone=o=>JSON.parse(JSON.stringify(o));
-const persist=()=>{try{localStorage.setItem(LS,JSON.stringify(Lstore))}catch(e){alert('No hay espacio para guardar. Exporta una copia de seguridad y libera espacio.')}};
+function Lopen(){return new Promise(res=>{try{const r=indexedDB.open('gestion-escolar',1);r.onupgradeneeded=()=>r.result.createObjectStore('docs');r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);r.onblocked=()=>res(null)}catch(e){res(null)}})}
+const Lreq=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function LsaveAll(){if(!Ldb)return;const tx=Ldb.transaction('docs','readwrite'),st=tx.objectStore('docs');st.clear();Object.keys(Lstore).forEach(k=>st.put(Lstore[k],k));await new Promise((ok,no)=>{tx.oncomplete=ok;tx.onerror=()=>no(tx.error)})}
+async function Lload(){
+ try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
+ Ldb=await Lopen();
+ let old={};try{old=JSON.parse(localStorage.getItem(LS))||{}}catch(e){}
+ if(!Ldb){Lstore=old;return}
+ try{const st=Ldb.transaction('docs','readonly').objectStore('docs'),keys=await Lreq(st.getAllKeys()),vals=await Lreq(st.getAll());
+  keys.forEach((k,i)=>{Lstore[k]=vals[i]});
+  if(!keys.length&&Object.keys(old).length){Lstore=old;await LsaveAll()}}
+ catch(e){Lstore=old;Ldb=null}}
+function persist(p){
+ if(!Ldb){try{localStorage.setItem(LS,JSON.stringify(Lstore))}catch(e){toast('No hay espacio para guardar. Exporta una copia de seguridad.')}return}
+ try{const tx=Ldb.transaction('docs','readwrite'),st=tx.objectStore('docs');if(p in Lstore)st.put(Lstore[p],p);else st.delete(p);tx.onerror=()=>toast('No se pudo guardar el último cambio. Exporta una copia de seguridad.')}
+ catch(e){toast('No se pudo guardar el último cambio. Exporta una copia de seguridad.')}}
 const Lsnap=p=>({id:p.split('/').pop(),exists:p in Lstore,data:()=>p in Lstore?clone(Lstore[p]):undefined});
-const Lcol=(c,fl)=>({where:(k,o,v)=>Lcol(c,{k,v}),add:async d=>{Lstore[c+'/i'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)]=clone(d);persist();Lnotify()},onSnapshot:f=>{const fn=()=>f({docs:Object.keys(Lstore).filter(p=>p.startsWith(c+'/')&&p.split('/').length==2).map(Lsnap).filter(x=>!fl||x.data()[fl.k]===fl.v)});Lsubs.push(fn);fn();return()=>{}}});
-const localDb={collection:c=>Lcol(c),doc:p=>({set:async d=>{Lstore[p]=clone(d);persist();Lnotify()},delete:async()=>{delete Lstore[p];persist();Lnotify()},onSnapshot:f=>{const fn=()=>f(Lsnap(p));Lsubs.push(fn);fn();return()=>{}}})};
+const Lcol=(c,fl)=>({where:(k,o,v)=>Lcol(c,{k,v}),add:async d=>{const p=c+'/i'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);Lstore[p]=clone(d);persist(p);Lnotify()},onSnapshot:f=>{const fn=()=>f({docs:Object.keys(Lstore).filter(p=>p.startsWith(c+'/')&&p.split('/').length==2).map(Lsnap).filter(x=>!fl||x.data()[fl.k]===fl.v)});Lsubs.push(fn);fn();return()=>{}}});
+const localDb={collection:c=>Lcol(c),doc:p=>({set:async d=>{Lstore[p]=clone(d);persist(p);Lnotify()},delete:async()=>{delete Lstore[p];persist(p);Lnotify()},onSnapshot:f=>{const fn=()=>f(Lsnap(p));Lsubs.push(fn);fn();return()=>{}}})};
 function expo(){const b=new Blob([JSON.stringify({v:1,store:Lstore})],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='copia-escolar-'+today()+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
-function impo(el){const f=el.files[0];if(!f)return;if(!confirm('Esto reemplazará todos los datos actuales por los de la copia. ¿Continuar?')){el.value='';return}const r=new FileReader();r.onload=()=>{try{const j=JSON.parse(r.result);if(!j||typeof j.store!='object'||!j.store)throw 0;Lstore=j.store;persist();Lnotify();alert('Copia restaurada.')}catch(e){alert('El archivo no es una copia válida.')}};r.readAsText(f)}
+function impo(el){const f=el.files[0];el.value='';if(!f)return;ask('Esto reemplazará todos los datos actuales por los de la copia. ¿Continuar?',()=>{const r=new FileReader();r.onload=async()=>{try{const j=JSON.parse(r.result);if(!j||typeof j.store!='object'||!j.store)throw 0;Lstore=j.store;if(Ldb)await LsaveAll();else persist();Lnotify();toast('Copia restaurada.',1)}catch(e){toast('El archivo no es una copia válida.')}};r.readAsText(f)})}
+const fmtB=n=>n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
+async function fillStor(){const el=$('#stor');if(!el)return;let h='Tus datos ocupan '+fmtB(JSON.stringify(Lstore).length)+'.';
+ try{if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate(),q=e.quota||0,u=e.usage||0;if(q)h+=' Espacio disponible para esta app: '+fmtB(q)+' (usado '+(u/q*100<0.1?'menos de 0.1':(u/q*100).toFixed(1))+' %).';const pr=navigator.storage.persisted?await navigator.storage.persisted():false;if(pr)h+=' Protegido contra borrado automático.'}}catch(e){}
+ h+=Ldb?'':' (Almacenamiento básico, de espacio limitado.)';const el2=$('#stor');if(el2)el2.innerHTML=E(h)}
 async function init(){
  app.innerHTML='<div class="card">Conectando…</div>';
- db=localDb;uid='local';admin=true;
+ await Lload();db=localDb;uid='local';admin=true;
  const tm=setTimeout(()=>{if(!S.tl)app.innerHTML='<div class="card">No se pudo conectar todavía. Revisa tu conexión.</div>'},10000);
  const on=(q,f)=>q.onSnapshot(s=>{f(s.docs);rr()},e=>{err=e.code||'error';app.innerHTML='<div class="card">Sin acceso a los datos ('+E(err)+'). Pide acceso al administrador.</div>'});
  const arr=d=>d.map(x=>({id:x.id,...x.data()}));
@@ -374,7 +394,11 @@ function nav(){const I=P.info||{};let n=0;try{n=alerts().filter(r=>r.lv==2).leng
  $('#nav').innerHTML=`<div class="rail"><button class="crear" onclick="toggleCrear(event)"><b>+</b>Crear</button>`+Object.entries(tabs).map(([k,v])=>`<button class="t ${k==tab?'on':''}" onclick="go('${k}')"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${TI[k]}"/></svg>${k=='ale'&&n?`<i class="bd">${n}</i>`:''}</span><span>${v}</span></button>`).join('')+`</div><div id="crm" class="pop">${CR.map(([k,t])=>`<button onclick="go('${k}');hideCrear()">${t}</button>`).join('')}</div><div class="top"><div class="brand">${P.logo?`<img src="${E(P.logo)}" alt="">`:'<div class="bl">🎓</div>'}<b>${E(I.inst||'Gestión escolar')}</b></div><div class="sbox"><input id="srch" placeholder="Buscar estudiantes" oninput="srch(this.value)" onblur="setTimeout(()=>{$('#sres').style.display='none'},200)" autocomplete="off"><div id="sres"></div></div><div class="navr"><button class="ib" title="Cambiar entre modo claro y oscuro" onclick="toggleMode()">${document.documentElement.dataset.theme=='dark'?'☀️':'🌙'}</button>${av}</div></div>`;
  const t=PT[tab];$('#pg').innerHTML=t?`<h1>${t[0]}</h1><p>${t[1]}</p>`:''}
 addEventListener('scroll',()=>{const x=$('#nav');if(x)x.classList.toggle('solid',scrollY>30)},{passive:true});
-async function stop(){if(scanner){try{await scanner.stop()}catch(e){}scanner=null}}
+let camOn=false;
+function camUI(){const b=$('#camBtn');if(b){b.textContent=camOn?'Desactivar cámara':'Activar cámara';b.className='btn'+(camOn?' d2':'')}}
+async function stop(){if(scanner){try{await scanner.stop()}catch(e){}try{scanner.clear()}catch(e){}scanner=null}
+ try{document.querySelectorAll('#reader video').forEach(v=>{v.srcObject&&v.srcObject.getTracks().forEach(t=>t.stop())})}catch(e){}
+ camOn=false;camUI()}
 async function go(t){await stop();tab=t;scrollTo(0,0);render()}
 function render(){
  if(!db)return;
@@ -411,7 +435,7 @@ function vHome(){const I=P.info||{},D=(editing&&draft)?draft:I;
  const form=editing?`<div class="card"><b>Editar perfil</b><div class="form"><label>Institución<input id="pi" value="${E(D.inst||'')}"></label><label>Nombre del docente<input id="pn" value="${E(D.name||'')}"></label><label>Nivel en el que trabaja<input id="pl" placeholder="Ej. Primaria, Básico, Diversificado" value="${E(D.level||'')}"></label><label>Ciclo escolar<input id="pc" placeholder="Ej. 2026" value="${E(D.ciclo!==undefined?D.ciclo:(P.ciclo||''))}"></label><label>Características del docente<textarea id="pb" rows="4">${E(D.bio||'')}</textarea></label><label>Logo de la institución<input type="file" accept="image/*" onchange="up(this,'logo')"></label><label>Foto del docente<input type="file" accept="image/*" onchange="up(this,'photo')"></label><div><button class="btn" onclick="saveInfo()">Guardar</button></div></div></div>`:'';
  const ini=(I.name||'?').trim().charAt(0).toUpperCase();
  const bill=`<section class="bill"><div class="bt"><div class="chips"><span class="chip">Ciclo ${E(P.ciclo||new Date().getFullYear())}</span>${I.level?`<span class="chip">${E(I.level)}</span>`:''}</div><h1>${E(I.inst||'Nombre de la institución')}</h1><div class="sub">${E(I.name||'Agrega tu nombre en Editar perfil')}</div><p class="bio">${E(I.bio||'Agrega una breve descripción tuya en Editar perfil.')}</p><div class="row"><button class="btn w" onclick="editing=!editing;draft=null;vHome()">${editing?'Cancelar':'Editar perfil'}</button></div></div>${P.photo?`<img class="bav" src="${E(P.photo)}" alt="">`:`<div class="bav">${E(ini)}</div>`}</section>`;
- app.innerHTML=bill+`<div class="pad" style="margin-top:16px">${form}</div><div class="pad" style="margin-top:16px">${colorsOpen?`<section class="card"><div class="row" style="justify-content:space-between"><b>Colores</b><button class="btn s" onclick="colorsOpen=false;vHome()" title="Cerrar">✕</button></div><div class="sw">${Object.entries(TH).map(([k,t])=>`<button class="swb${(P.theme&&P.theme.id==k)?' on':''}" title="${t[0]}" style="background:linear-gradient(135deg,${t[2]},${t[3]} 60%,${t[4]})" onclick="setTheme('${k}')"></button>`).join('')}<label class="cust">Personalizado <input type="color" value="${E((P.theme&&P.theme.custom)||'#2f5bea')}" onchange="setCustom(this.value)"></label></div></section>`:`<div class="cfab"><button class="ico" title="Cambiar colores" onclick="colorsOpen=true;vHome()">🎨</button></div>`}<div class="row" style="margin-top:6px"><button class="btn s" onclick="expo()">⬇ Exportar copia</button><label class="btn s" style="cursor:pointer">⬆ Importar copia<input type="file" accept=".json" hidden onchange="impo(this)"></label><span class="mu">Tus datos se guardan solo en este dispositivo. Exporta una copia de vez en cuando.</span></div></div>`}
+ app.innerHTML=bill+`<div class="pad" style="margin-top:16px">${form}</div><div class="pad" style="margin-top:16px">${colorsOpen?`<section class="card"><div class="row" style="justify-content:space-between"><b>Colores</b><button class="btn s" onclick="colorsOpen=false;vHome()" title="Cerrar">✕</button></div><div class="sw">${Object.entries(TH).map(([k,t])=>`<button class="swb${(P.theme&&P.theme.id==k)?' on':''}" title="${t[0]}" style="background:linear-gradient(135deg,${t[2]},${t[3]} 60%,${t[4]})" onclick="setTheme('${k}')"></button>`).join('')}<label class="cust">Personalizado <input type="color" value="${E((P.theme&&P.theme.custom)||'#2f5bea')}" onchange="setCustom(this.value)"></label></div></section>`:`<div class="cfab"><button class="ico" title="Cambiar colores" onclick="colorsOpen=true;vHome()">🎨</button></div>`}<div class="row" style="margin-top:6px"><button class="btn s" onclick="expo()">⬇ Exportar copia</button><label class="btn s" style="cursor:pointer">⬆ Importar copia<input type="file" accept=".json" hidden onchange="impo(this)"></label><span class="mu">Tus datos se guardan solo en este dispositivo. Exporta una copia de vez en cuando.</span></div><div id="stor" class="mu" style="margin-top:8px"></div></div>`}
 const opts=(a,t)=>a.length?'<option value="">Selecciona…</option>'+a.map(x=>`<option value="${E(x.name)}">${E(x.name)}</option>`).join(''):`<option value="">${t}</option>`;
 function setUnit(i,f,v){const l=cj(P.units||[]);while(l.length<4)l.push({});l[i-1]=Object.assign({},l[i-1],{[f]:v});P.units=l;w(db.doc('profile/unidades').set({list:l}))}
 let edCat='',openR={},edId='';
@@ -443,9 +467,13 @@ function estGroups(){
    return `<details class="grp2" ${openG[kg]===false&&!hs2?'':'open'} ontoggle="openG['${kg}']=this.open"><summary><b>${E(g||'Sin grado')}</b><span class="mu">${l.length}</span></summary>${l.map(estItem).join('')}</details>`}).join('')+`</details>`}).join('')}
 function vEst(){
  app.innerHTML=`<div class="card"><b>Registrar estudiante</b><div class="form g2"><label>Apellidos<input id="el" placeholder="Ej. Pérez López"></label><label>Nombres<input id="en" placeholder="Ej. Juan Carlos"></label><label>Grado<select id="eg">${opts(S.levels,'Primero registra grados en Registro')}</select></label><label>Carrera<select id="ec">${opts(S.careers,'Primero registra carreras en Registro')}</select></label><label>Celular del encargado<input id="ep" type="tel" inputmode="tel" placeholder="Ej. 5555 1234"></label><div><button class="btn" onclick="addEst()">Agregar</button></div></div></div>
- <div class="card"><div class="row" style="justify-content:space-between"><b>Estudiantes (${S.students.length})</b><button class="btn s" onclick="printList()">🖨️ Imprimir listado</button></div>${estGroups()}</div>`}
+ <div class="card"><div class="row" style="justify-content:space-between"><b>Estudiantes (${S.students.length})</b><div class="row"><button class="btn s" onclick="printLista()">🖨️ Imprimir lista</button><button class="btn s" onclick="printList()">🖨️ Imprimir QR</button></div></div>${estGroups()}</div>`}
 function addEst(){const v=k=>$('#'+k).value.trim(),last=v('el'),first=v('en');if(!last||!first){toast('Escribe los apellidos y los nombres.');return}let id;do{id='E'+Math.random().toString(36).slice(2,7).toUpperCase()}while(S.students.some(s=>s.id==id));w(db.doc('students/'+id).set({last,first,grade:v('eg'),career:v('ec'),phone:v('ep'),by:uid}))}
 function delEst(id){ask('¿Quitar estudiante?',()=>w(db.doc('students/'+id).delete()))}
+function printLista(){if(!S.students.length){toast('Aún no hay estudiantes.');return}const I=P.info||{},pr=$('#pr'),rows=[];pr.className='shp';
+ ordBy([...new Set(S.students.map(s=>gv(s.career)))],S.careers).forEach(ca=>{const sc=S.students.filter(s=>gv(s.career)==ca);ordBy([...new Set(sc.map(s=>gv(s.grade)))],S.levels).forEach(g=>sc.filter(s=>gv(s.grade)==g).forEach(s=>rows.push(s)))});
+ pr.innerHTML=`<div class="ph"><div class="pt"><div class="pi">${E(I.inst||'')}</div><div style="font-weight:800">LISTADO DE ESTUDIANTES</div><div>Ciclo ${E(P.ciclo||new Date().getFullYear())}${I.name?' · Docente: '+E(I.name):''}</div></div>${P.logo?`<img class="plg" src="${E(P.logo)}" alt="">`:''}</div><table class="sh"><tr><th>No.</th><th class="nmc">Apellidos y nombres</th><th>Grado</th><th>Carrera</th></tr>${rows.map((s,i)=>`<tr><td>${i+1}</td><td class="nmc">${E(s.name)}</td><td>${E(s.grade||'')}</td><td>${E(s.career||'')}</td></tr>`).join('')}</table><div style="margin-top:8px;font-size:12px">Total: ${rows.length} estudiante${rows.length==1?'':'s'}</div>`;
+ setTimeout(()=>{try{window.print()}catch(e){toast('No se pudo abrir la impresión en este navegador.')}},400)}
 function printList(){if(!S.students.length){toast('Aún no hay estudiantes.');return}const pr=$('#pr');pr.className='';pr.innerHTML='';
  const hd=(cl,t)=>{const h=document.createElement('div');h.className=cl;h.textContent=t;pr.appendChild(h)};
  ordBy([...new Set(S.students.map(s=>gv(s.career)))],S.careers).forEach(ca=>{const sc=S.students.filter(s=>gv(s.career)==ca);hd('gh1',ca||'Sin carrera');
@@ -537,7 +565,7 @@ function aselHtml(){const {cas,grs,nms}=aSel(),op=(a,v,e)=>a.map(x=>`<option val
  return S.courses.length?`<div class="form g2" style="margin-top:8px"><label>Carrera<select onchange="aca=this.value;asiRefresh()">${op(cas,aca,'Sin carrera')}</select></label><label>Grado<select onchange="agr=this.value;asiRefresh()">${op(grs,agr,'Sin grado')}</select></label><label>Curso<select onchange="anm=this.value;asiRefresh()">${op(nms,anm,'Sin curso')}</select></label></div>`:'<div class="empty">Primero crea tus cursos en la pestaña Cursos.</div>'}
 function asiRefresh(){const a=$('#asel');if(a)a.innerHTML=aselHtml();const m=$('#asum');if(m){const {c}=aSel();m.innerHTML=(c?`<span><b>${E(c.name)}</b> · ${E(lbl(c))}</span>`:'<span><b>Elige el curso</b></span>')+'<span class="chev">Cambiar</span>'}updAsi()}
 function vAsi(){
- app.innerHTML=`<details class="card sel" ${openAsi?'open':''} ontoggle="openAsi=this.open"><summary id="asum"></summary><div id="asel" style="margin-top:12px"></div></details><details class="card sel" ${openScan?'open':''} ontoggle="openScan=this.open"><summary><b>Escanear QR</b><span class="chev">Abrir</span></summary><div id="reader" style="margin-top:12px"></div><div id="rdr2" style="display:none"></div><div class="row"><button class="btn" onclick="scan()">Activar cámara</button><button class="btn s" onclick="camMode=camMode=='environment'?'user':'environment';scan()">Cambiar cámara</button><label class="btn s" style="cursor:pointer">Escanear con foto<input type="file" accept="image/*" capture="environment" hidden onchange="scanPhoto(this)"></label><input id="m" placeholder="Código manual (ej. EA1B2C)"><button class="btn s" onclick="mark($('#m').value.trim().toUpperCase())">Registrar</button></div><div id="msg" class="mu" style="margin-top:8px"></div></details><div class="card" id="lst"></div>`;asiRefresh()}
+ app.innerHTML=`<details class="card sel" ${openAsi?'open':''} ontoggle="openAsi=this.open"><summary id="asum"></summary><div id="asel" style="margin-top:12px"></div></details><details class="card sel" ${openScan?'open':''} ontoggle="openScan=this.open"><summary><b>Escanear QR</b><span class="chev">Abrir</span></summary><div id="reader" style="margin-top:12px"></div><div id="rdr2" style="display:none"></div><div class="row"><button class="btn" id="camBtn" onclick="scan()">Activar cámara</button><button class="btn s" onclick="swapCam()">Cambiar cámara</button><label class="btn s" style="cursor:pointer">Escanear con foto<input type="file" accept="image/*" capture="environment" hidden onchange="scanPhoto(this)"></label><input id="m" placeholder="Código manual (ej. EA1B2C)"><button class="btn s" onclick="mark($('#m').value.trim().toUpperCase())">Registrar</button></div><div id="msg" class="mu" style="margin-top:8px"></div></details><div class="card" id="lst"></div>`;asiRefresh()}
 function asiHtml(c,edit){
  const st=S.students.filter(s=>(c.ids||[]).includes(s.id)),by={};S.att.filter(a=>a.courseId==c.id).forEach(a=>by[a.date+'|'+a.studentId]=a);
  const dt=pd2(ad);let days=[],title='';
@@ -570,15 +598,20 @@ function perLabel(){const dt=pd2(ald);if(alp=='u'||alp=='t')return 'Unidad '+uSe
 function alerts(){const out=[];
  S.courses.forEach(c=>{const st=S.students.filter(s=>(c.ids||[]).includes(s.id));if(!st.length)return;
   const by={},held=new Set();S.att.filter(a=>a.courseId==c.id&&inPer(String(a.date))).forEach(a=>{by[a.date+'|'+a.studentId]=a;held.add(a.date)});
-  const acts=[];[uSel()].forEach(u=>{const g=cfgOf(c,u);[...g.a,...g.p,...g.d].forEach(a=>acts.push([u,a.id]))});
+  const acts=[];[uSel()].forEach(u=>{const g=cfgOf(c,u);[...g.a,...g.p,...g.d].forEach(a=>acts.push([u,a.id,a.n]))});
   const done=acts.filter(([u,id])=>st.some(s=>(S.marks[c.id+'_'+u+'_'+s.id]||{})[id]!==undefined));
-  st.forEach(s=>{let f=0,t=0,pe=0;held.forEach(d=>{const a=by[d+'|'+s.id],k=a?stOf(a):'a';if(k=='a')f++;else if(k=='t')t++;else if(k=='pe')pe++});
-   const pend=done.filter(([u,id])=>(S.marks[c.id+'_'+u+'_'+s.id]||{})[id]===undefined).length,la=f>=3?2:(f>=1||t>=3)?1:0,lt=pend>=3?2:pend>=1?1:0;
-   out.push({c,s,f,t,pe,pend,la,lt,lv:Math.max(la,lt)})})});
+  st.forEach(s=>{let f=0,t=0,pe=0;const fd=[],td=[];[...held].sort().forEach(d=>{const a=by[d+'|'+s.id],k=a?stOf(a):'a';if(k=='a'){f++;fd.push(d)}else if(k=='t'){t++;td.push(d)}else if(k=='pe')pe++});
+   const pl=done.filter(([u,id])=>(S.marks[c.id+'_'+u+'_'+s.id]||{})[id]===undefined),pend=pl.length,pn=pl.map(x=>x[2]),la=f>=3?2:(f>=1||t>=3)?1:0,lt=pend>=3?2:pend>=1?1:0;
+   out.push({c,s,f,t,pe,pend,la,lt,lv:Math.max(la,lt),fd,td,pn})})});
  return out}
 function waNum(p){const d=String(p||'').replace(/\D/g,'');if(!d)return'';if(d.length>10)return d;const c=String(P.cc||'').replace(/\D/g,'');return c?c+d.replace(/^0+/,''):''}
-function waMsg(r){const I=P.info||{},p=[];if(r.f)p.push(r.f+(r.f==1?' falta':' faltas'));if(r.t)p.push(r.t+(r.t==1?' llegada tarde':' llegadas tarde'));if(r.pend)p.push(r.pend+(r.pend==1?' tarea pendiente':' tareas pendientes'));
- return 'Estimado(a) encargado(a) de '+nmS(r.s)+': le saludamos de '+(I.inst||'la institución')+'. En el curso '+r.c.name+' ('+lbl(r.c)+', Unidad '+uSel()+') '+(p.length?'registra '+p.join(', ')+(r.f||r.t?' (asistencia: '+perLabel()+')':''):'no registra novedades')+'. Agradecemos su apoyo y seguimiento. Atentamente, '+(I.name||'su docente')+'.'}
+function waMsg(r){const I=P.info||{},p=[],L=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' y '+a[a.length-1],
+ F=a=>L(a.slice(0,8).map(d=>pd2(d).toLocaleDateString('es',{weekday:'long',day:'numeric',month:'long'})))+(a.length>8?' y '+(a.length-8)+' más':''),
+ T=a=>L(a.slice(0,6))+(a.length>6?' y '+(a.length-6)+' más':'');
+ if(r.f)p.push(r.f+(r.f==1?' falta':' faltas')+' ('+F(r.fd)+')');
+ if(r.t)p.push(r.t+(r.t==1?' llegada tarde':' llegadas tarde')+' ('+F(r.td)+')');
+ if(r.pend)p.push(r.pend+(r.pend==1?' tarea pendiente':' tareas pendientes')+': '+T(r.pn));
+ return 'Estimado(a) encargado(a) de '+nmS(r.s)+': le saludamos de '+(I.inst||'la institución')+'. En el curso '+r.c.name+' ('+lbl(r.c)+', Unidad '+uSel()+') '+(p.length?'registra '+p.join('; '):'no registra novedades')+'. Agradecemos su apoyo y seguimiento. Atentamente, '+(I.name||'su docente')+'.'}
 function alRow(r,showC){const has=String(r.s.phone||'').replace(/\D/g,''),n=waNum(r.s.phone);
  const wa=!has?'<span class="mu">Sin celular</span>':!n?'<span class="mu">Falta código de país</span>':`<a class="btn s" target="_blank" rel="noopener" href="https://wa.me/${n}?text=${encodeURIComponent(waMsg(r))}">WhatsApp</a>`;
  return `<div class="item al${r.lv}"><div style="min-width:0"><span class="dot lv${r.lv}"></span><b>${E(r.s.name)}</b> <span class="mu">· ${LVN[r.lv]}</span>${showC?`<div class="mu">${E(r.c.name)} · ${E(lbl(r.c))}</div>`:''}<div class="mu"><span class="dot sm lv${r.la}"></span>${r.f} falta${r.f==1?'':'s'} · ${r.t} tarde${r.t==1?'':'s'}${r.pe?` · ${r.pe} permiso${r.pe==1?'':'s'}`:''} &nbsp; <span class="dot sm lv${r.lt}"></span>${r.pend} tarea${r.pend==1?'':'s'} pendiente${r.pend==1?'':'s'}</div></div><div>${wa}</div></div>`}
@@ -608,22 +641,28 @@ function camErr(e){const n=String((e&&e.name)||e||''),fl=typeof location!='undef
  if(/NotFound|Overconstrained|Requested device/i.test(n))return 'No se encontró una cámara en este dispositivo. Usa “Escanear con foto” o escribe el código.';
  if(/NotReadable|TrackStart|in use/i.test(n))return 'La cámara está en uso por otra aplicación. Ciérrala y vuelve a intentar.';
  return 'No se pudo abrir la cámara ('+n.slice(0,60)+'). Usa “Escanear con foto” o escribe el código.'}
-async function scan(){const m=$('#msg');if(scanner)await stop();
+async function scan(){const m=$('#msg');
+ if(camOn||scanner){await stop();m.textContent='Cámara desactivada.';return}
  if(typeof Html5Qrcode=='undefined'){m.textContent='El lector de QR no se cargó. Conéctate a internet y recarga la página.';return}
  if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){m.textContent='Esta forma de abrir la página no permite usar la cámara. Ábrela desde su enlace (https) en Chrome o Safari, o usa “Escanear con foto”.';return}
+ m.textContent='Abriendo la cámara… si aparece un aviso de permiso, toca Permitir.';
+ try{const tr=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:camMode}}});tr.getTracks().forEach(t=>t.stop())}catch(e){m.textContent=camErr(e);return}
  const cb=t=>{if(window._l==t&&Date.now()-window._t<3000)return;window._l=t;window._t=Date.now();mark(t)};
  const cfg={fps:10,qrbox:(w,h)=>{const e=Math.max(120,Math.floor(Math.min(w,h)*.7));return{width:e,height:e}}};
- const go2=async c=>{scanner=new Html5Qrcode('reader');await scanner.start(c,cfg,cb)};
- m.textContent='Abriendo la cámara…';
- try{await go2({facingMode:camMode});m.textContent='Cámara lista. Apunta al código QR.'}
+ const lim=(p,ms)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no({name:'Timeout'}),ms))]);
+ const go2=async c=>{scanner=new Html5Qrcode('reader');await lim(scanner.start(c,cfg,cb),10000)};
+ const ok=()=>{camOn=true;camUI();m.textContent='Cámara activa. Apunta al código QR.'};
+ try{await go2({facingMode:camMode});ok()}
  catch(e1){await stop();
-  try{const cams=await Html5Qrcode.getCameras();if(!cams||!cams.length)throw e1;await go2(cams[cams.length-1].id);m.textContent='Cámara lista. Apunta al código QR.'}
-  catch(e){await stop();m.textContent=camErr(e&&e.name?e:e1)}}}
+  try{const cams=await Html5Qrcode.getCameras();if(!cams||!cams.length)throw e1;await go2(cams[cams.length-1].id);ok()}
+  catch(e){await stop();m.textContent=(e&&e.name=='Timeout')?'La cámara tardó demasiado en responder. Vuelve a pulsar Activar cámara o usa “Escanear con foto”.':camErr(e&&e.name?e:e1)}}}
+async function swapCam(){camMode=camMode=='environment'?'user':'environment';if(camOn||scanner)await stop();scan()}
 async function scanPhoto(el){const f=el.files[0],m=$('#msg');el.value='';if(!f)return;
  if(typeof Html5Qrcode=='undefined'){m.textContent='El lector de QR no se cargó. Conéctate a internet y recarga la página.';return}
  m.textContent='Leyendo el código de la foto…';
  try{const h=new Html5Qrcode('rdr2'),t=await h.scanFile(f,false);mark(String(t).trim())}
  catch(e){m.textContent='No se encontró un código QR en la foto. Acércate más, con buena luz, y vuelve a intentarlo.'}}
+const __vh=vHome;vHome=function(){__vh();fillStor()};
 init();
 if('serviceWorker' in navigator&&/^https?:/.test(location.protocol))navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>

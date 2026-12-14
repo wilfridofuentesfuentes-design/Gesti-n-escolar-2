@@ -1,6 +1,6 @@
 // Gestión Escolar: guarda la aplicación en el dispositivo para que abra rápido y sin internet.
 // Para publicar una versión nueva, cambia el número de VERSION.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = 'gestion-escolar-' + VERSION;
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
